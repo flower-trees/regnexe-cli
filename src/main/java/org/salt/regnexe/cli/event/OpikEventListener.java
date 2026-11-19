@@ -1,5 +1,7 @@
 package org.salt.regnexe.cli.event;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.salt.jlangchain.ai.common.param.AiTokenUsage;
 import org.salt.jlangchain.core.agent.AgentTokenUsageEvent;
 import org.salt.regnexe.agent.core.event.AgentEvent;
@@ -145,12 +147,50 @@ public class OpikEventListener implements AgentEventListener {
                 closePhase(t, "execute", event, text != null && text.startsWith("FAILED") ? text : null);
             }
 
+            case SUMMARY_LLM_RESPONDED -> openLlm(t, "llm:summary", defaultModel, event);
             case PLAN_LLM_RESPONDED -> openLlm(t, "llm:plan", plannerModel, event);
             case REFLECT_LLM_RESPONDED -> openLlm(t, "llm:reflect", reflectorModel, event);
             case LLM_RESPONDED -> openLlm(t, "llm:execute", defaultModel, event);
             case SKILL_LLM_RESPONDED -> openLlm(t, "llm:skill", defaultModel, event);
             case AGENT_LLM_RESPONDED -> openLlm(t, "llm:sub_agent", defaultModel, event);
 
+            case SUMMARY_LLM_COMPLETED -> {
+                LlmCall call = t.llms.get(event.getSpanId());
+                if (call != null) {
+                    try {
+                        var details = new ObjectMapper().readTree(text);
+                        call.rawOutput = details.path("output").isNull() ? null : details.path("output").asText();
+                        boolean available = details.path("usage_available").asBoolean();
+                        call.span.attr("metadata.usage_available", available);
+                        if (!details.path("error_type").isNull()) {
+                            call.span.setError(details.path("error_type").asText());
+                        }
+                        if (!available) finishLlm(t, call, ts, call.rawOutput);
+                    } catch (Exception ignored) {
+                        call.span.attr("metadata.usage_available", false);
+                        finishLlm(t, call, ts, null);
+                    }
+                }
+            }
+            case CONTEXT_COMPACTED -> {
+                SpanData span = new SpanData(t.traceId, event.getSpanId(),
+                        event.getParentSpanId() != null ? event.getParentSpanId() : t.run.getSpanId(),
+                        "context:compaction", ts);
+                span.attr("output.value", cut(text));
+                try {
+                    var details = new ObjectMapper().readTree(text);
+                    span.attr("metadata.before_tokens_estimate", details.path("before_tokens").asInt());
+                    span.attr("metadata.after_tokens_estimate", details.path("after_tokens").asInt());
+                    span.attr("metadata.selected_steps", details.path("selected_steps").asInt());
+                    span.attr("metadata.remaining_steps", details.path("remaining_steps").asInt());
+                    span.attr("metadata.adopted", details.path("adopted").asBoolean());
+                    span.attr("metadata.reason", details.path("reason").asText());
+                } catch (Exception ignored) {
+                    // Preserve the event text even if metadata cannot be decoded.
+                }
+                span.setEndMs(ts);
+                exporter.export(span);
+            }
             case LLM_OUTPUT -> {
                 LlmCall call = t.llms.get(event.getSpanId());
                 if (call != null) call.rawOutput = text;
@@ -227,7 +267,8 @@ public class OpikEventListener implements AgentEventListener {
     private void openLlm(TaskTrace t, String name, ModelRef model, AgentEvent event) {
         String parent = event.getParentSpanId() != null ? event.getParentSpanId() : t.run.getSpanId();
         // The previous call under the same parent is over once the next one starts.
-        finishLlm(t, t.lastLlmByParent.get(parent), event.getTimestamp(), null);
+        boolean summary = "llm:summary".equals(name);
+        if (!summary) finishLlm(t, t.lastLlmByParent.get(parent), event.getTimestamp(), null);
         SpanData span = new SpanData(t.traceId, event.getSpanId(), parent, name, event.getTimestamp())
                 .attr("gen_ai.operation.name", "chat")
                 .attr("gen_ai.prompt", cut(event.getText()));
@@ -236,7 +277,7 @@ public class OpikEventListener implements AgentEventListener {
         }
         LlmCall call = new LlmCall(span);
         t.llms.put(span.getSpanId(), call);
-        t.lastLlmByParent.put(parent, call);
+        if (!summary) t.lastLlmByParent.put(parent, call);
     }
 
     private void recordUsage(TaskTrace t, AgentEvent event) {
@@ -268,6 +309,7 @@ public class OpikEventListener implements AgentEventListener {
             call.span.attr("metadata.usage_estimated", true);
         }
         if (standalone) exporter.export(call.span);
+        else if ("llm:summary".equals(call.span.getName())) finishLlm(t, call, ts, call.rawOutput);
     }
 
     /** Exports the call; {@code result} is its output when nothing more specific is known. */

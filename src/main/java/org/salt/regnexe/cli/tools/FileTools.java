@@ -54,10 +54,14 @@ public class FileTools {
                     "offset: 1-based line number to start from (default 1). " +
                     "limit: max lines to return (default " + DEFAULT_READ_LINES + "). " +
                     "The header shows total line count so you know whether to paginate. " +
+                    "For long lines or continuous text, use char_offset (0-based Unicode character offset) " +
+                    "and char_limit (default 2000, maximum " + MAX_READ_CHARS + "). " +
+                    "Character mode overrides line offset/limit and returns the next char_offset. " +
                     "Output is capped at " + MAX_READ_CHARS + " characters as a safety limit.")
-                .params("path: String, offset: Integer, limit: Integer")
+                .params("path: String, offset: Integer, limit: Integer, char_offset: Integer, char_limit: Integer")
                 .parametersSchema(schema(new String[]{"path"},
-                        "path", "string", "offset", "integer", "limit", "integer"))
+                        "path", "string", "offset", "integer", "limit", "integer",
+                        "char_offset", "integer", "char_limit", "integer"))
                 .func(raw -> {
                     Map<String, Object> args = toMap(raw);
                     String pathStr = str(args, "path");
@@ -76,10 +80,17 @@ public class FileTools {
                     if (Files.isDirectory(file)) return "Error: path is a directory, use list_files instead";
                     try {
                         String content = Files.readString(file);
+                        if (args.containsKey("char_offset") || args.containsKey("char_limit")) {
+                            return readCharacters(ctx.displayPath(file), content,
+                                    intOpt(args, "char_offset", 0), intOpt(args, "char_limit", 2000));
+                        }
                         String[] lines = content.split("\n", -1);
                         int totalLines = lines.length;
                         int from = startLine - 1;                          // inclusive, 0-based
-                        int to   = Math.min(totalLines, from + maxLines);  // exclusive
+                        if (from >= totalLines) {
+                            return "File: " + ctx.displayPath(file) + " [" + totalLines + " lines total; end of file]";
+                        }
+                        int to = (int) Math.min(totalLines, (long) from + maxLines);
 
                         StringBuilder sb = new StringBuilder();
                         sb.append("File: ").append(ctx.displayPath(file))
@@ -95,6 +106,13 @@ public class FileTools {
                         for (int i = from; i < to; i++) {
                             String formatted = String.format("%4d  %s\n", i + 1, lines[i]);
                             if (charCount + formatted.length() > MAX_READ_CHARS) {
+                                if (i == from) {
+                                    int charOffset = 0;
+                                    for (int line = 0; line < from; line++) {
+                                        charOffset += lines[line].codePointCount(0, lines[line].length()) + 1;
+                                    }
+                                    return readCharacters(ctx.displayPath(file), content, charOffset, 2000);
+                                }
                                 sb.append("\n[... char limit reached at line ").append(i + 1)
                                   .append(", use offset=").append(i + 1).append(" to continue ...]");
                                 charTruncated = true;
@@ -113,6 +131,19 @@ public class FileTools {
                     }
                 })
                 .build();
+    }
+
+    private static String readCharacters(String path, String content, int offset, int limit) {
+        int total = content.codePointCount(0, content.length());
+        int from = Math.min(total, Math.max(0, offset));
+        int size = limit > 0 ? Math.min(limit, MAX_READ_CHARS) : 2000;
+        int to = (int) Math.min(total, (long) from + size);
+        int startIndex = content.offsetByCodePoints(0, from);
+        int endIndex = content.offsetByCodePoints(startIndex, to - from);
+        String next = to < total ? "next char_offset=" + to : "end of file";
+        return "File: " + path + " [" + total + " Unicode characters total; showing "
+                + from + "–" + to + "; " + next + "]\n"
+                + "─".repeat(40) + "\n" + content.substring(startIndex, endIndex);
     }
 
     public static Tool listFiles(WorkspaceContext ctx) {

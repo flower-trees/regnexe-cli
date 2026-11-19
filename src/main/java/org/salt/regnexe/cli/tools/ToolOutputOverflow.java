@@ -48,7 +48,9 @@ public final class ToolOutputOverflow {
             return text.substring(0, MAX_INLINE_CHARS)
                     + "\n\n[... " + (text.length() - MAX_INLINE_CHARS) + " more chars omitted ("
                     + text.length() + " total). Full output saved to " + tmp
-                    + " — read_file (paginated via offset/limit) or bash cat/grep it if you need more.]";
+                    + " — use read_file with this exact path, char_offset=0, char_limit=2000, "
+                    + "then follow the returned next char_offset; or grep for the needed information. "
+                    + "Do not cat the entire file: it will overflow again.]";
         } catch (IOException e) {
             // Can't even write the tmp file (disk full, permissions, ...) — fall back to plain
             // truncation rather than failing the whole tool call over a logging-adjacent problem.

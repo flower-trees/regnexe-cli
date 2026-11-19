@@ -348,7 +348,11 @@ public class TerminalCliRenderer implements CliRenderer {
         renderChoices(labels, selected);
         while (true) {
             int ch = readChar();
-            if (ch == -1 || ch == '\n' || ch == '\r') {
+            if (ch == -1) {
+                clearChoices(labels.length);
+                return unavailableApprovalInput();
+            }
+            if (ch == '\n' || ch == '\r') {
                 clearChoices(labels.length);
                 out.println("│ " + labels[selected]);
                 out.flush();
@@ -362,7 +366,11 @@ public class TerminalCliRenderer implements CliRenderer {
             }
             if (ch == 27) {
                 int next1 = readChar();
-                int next2 = readChar();
+                int next2 = next1 == -1 ? -1 : readChar();
+                if (next1 == -1 || next2 == -1) {
+                    clearChoices(labels.length);
+                    return unavailableApprovalInput();
+                }
                 if (next1 == '[' && next2 == 'A') {
                     selected = (selected + choices.length - 1) % choices.length;
                     renderChoices(labels, selected);
@@ -477,7 +485,9 @@ public class TerminalCliRenderer implements CliRenderer {
         // No trailing println() here — the terminal's own echo of the user's Enter keypress
         // already advances to a new line (confirmLine runs in cooked mode, unlike the arrow-key
         // confirmMenu variant); adding another would reopen the gap toolResult() is meant to close.
-        String answer = readLine().trim().toLowerCase();
+        String line = readLine();
+        if (line == null) return unavailableApprovalInput();
+        String answer = line.trim().toLowerCase();
         if (answer.equals("y") || answer.equals("yes")) return ConfirmChoice.YES;
         if (answer.equals("a") || answer.equals("always")) return ConfirmChoice.ALWAYS;
         if (answer.equals("pause") || answer.equals("/pause") || answer.equals("p")) return ConfirmChoice.PAUSE;
@@ -511,7 +521,13 @@ public class TerminalCliRenderer implements CliRenderer {
         while ((ch = readChar()) != -1 && ch != '\n' && ch != '\r') {
             sb.append((char) ch);
         }
-        return sb.toString();
+        return ch == -1 ? null : sb.toString();
+    }
+
+    private ConfirmChoice unavailableApprovalInput() {
+        out.println("Authorization input unavailable; pausing task.");
+        out.flush();
+        return ConfirmChoice.PAUSE;
     }
 
     private int readChar() {
@@ -533,14 +549,16 @@ public class TerminalCliRenderer implements CliRenderer {
             long elapsedMs = root.path("elapsed_ms").asLong();
             long llmMs = root.path("llm_ms").asLong();
 
+            String completeness = root.path("usage_complete").asBoolean(true) ? ""
+                    : " · partial usage (" + root.path("missing_usage_calls").asInt() + " summary calls unavailable)";
             if (verbose) {
                 String cachePart = cached > 0 ? String.format(" · cache hit %d", cached) : "";
                 return String.format("Tokens: %d in -> %d out%s · tools %d · %.1fs (LLM %.1fs)",
-                        prompt, completion, cachePart, toolCalls, elapsedMs / 1000.0, llmMs / 1000.0);
+                        prompt, completion, cachePart, toolCalls, elapsedMs / 1000.0, llmMs / 1000.0) + completeness;
             }
             String cachePart = cached > 0 ? String.format(" · cache %d", cached) : "";
             return String.format("tokens %d -> %d%s · tools %d · %.1fs · llm %.1fs",
-                    prompt, completion, cachePart, toolCalls, elapsedMs / 1000.0, llmMs / 1000.0);
+                    prompt, completion, cachePart, toolCalls, elapsedMs / 1000.0, llmMs / 1000.0) + completeness;
         } catch (Exception e) {
             return json;
         }

@@ -38,6 +38,9 @@ import org.jline.terminal.TerminalBuilder;
 import org.salt.jlangchain.ai.client.AiException;
 import org.salt.jlangchain.ai.client.stream.HttpStreamClient;
 import org.salt.jlangchain.core.agent.memory.SlidingWindowContext;
+import org.salt.jlangchain.core.agent.memory.AgentContext;
+import org.salt.jlangchain.core.agent.memory.FullContext;
+import org.salt.jlangchain.core.agent.memory.PeriodicSummaryContext;
 import org.salt.jlangchain.core.history.HistoryInfos;
 import org.salt.jlangchain.core.llm.BaseChatModel;
 import org.salt.jlangchain.core.message.BaseMessage;
@@ -67,6 +70,7 @@ import org.salt.regnexe.agent.core.task.state.RoundRecord;
 import org.salt.regnexe.agent.core.task.state.TaskExecutionState;
 import org.salt.regnexe.agent.core.task.state.TaskRequest;
 import org.salt.regnexe.agent.core.task.state.reflection.ReflectionDecision;
+import org.salt.regnexe.agent.core.task.worker.BudgetedChatModel;
 import org.salt.regnexe.cli.config.RexConfig;
 import org.salt.regnexe.cli.db.RexDatabase;
 import org.salt.regnexe.cli.db.SqliteConversationStorage;
@@ -632,7 +636,8 @@ public class CliMain implements CommandLineRunner {
                     if (result.getStatus() == TaskStatus.PAUSED) storePausedTaskSummary(result, db);
                     handleAgentResult(result, ctx, out, renderer, db);
                     reconnectAfterCancellation.run();
-                    out.println("[task complete] status=" + result.getStatus()); out.flush();
+                    out.println(taskCompletionMessage(result));
+                    out.flush();
                 } catch (Exception e) {
                     if (!run.isCancelled()) throw new CompletionException(e);
                     Thread.interrupted();
@@ -744,6 +749,18 @@ public class CliMain implements CommandLineRunner {
     }
 
     // ── Result handling ───────────────────────────────────────────────────────
+
+    static String taskCompletionMessage(AgentResult result) {
+        String message = "[task complete] status=" + result.getStatus();
+        String reason = result.getState() == null ? null : result.getState().getTerminationReason();
+        if (reason != null && !reason.isBlank()) {
+            message += " reason=" + reason;
+        }
+        if ("MODEL_CALL_LIMIT".equals(reason)) {
+            message += " (model call limit reached)";
+        }
+        return message;
+    }
 
     private void handleAgentResult(AgentResult result, SessionContext ctx, PrintWriter out,
                                    CliRenderer renderer, RexDatabase db) {
@@ -1006,6 +1023,27 @@ public class CliMain implements CommandLineRunner {
         return s == null || s.isBlank();
     }
 
+    private AgentContext buildExecutionContext(RexConfig.AgentConfig config, BaseChatModel summarizer) {
+        BaseChatModel interactiveSummary = summarizer == null ? null : new InteractiveChatModel(summarizer, liveTasks);
+        return switch (config.getContextStrategy()) {
+            case "full" -> FullContext.build();
+            case "sliding" -> SlidingWindowContext.builder().windowSize(config.getContextWindowSize())
+                    .summarizer(interactiveSummary).build();
+            case "periodic" -> {
+                if (interactiveSummary == null) {
+                    throw new IllegalArgumentException("Periodic context requires a summarizer model");
+                }
+                var limits = config.getContextCompaction();
+                yield PeriodicSummaryContext.builder().triggerTokens(limits.getTriggerTokens())
+                        .targetTokens(limits.getTargetTokens()).keepRecentSteps(limits.getKeepRecentSteps())
+                        .summaryTokens(limits.getSummaryTokens()).minNewSteps(limits.getMinNewSteps())
+                        .onCompaction(BudgetedChatModel::reportCompaction)
+                        .summarizer(interactiveSummary).build();
+            }
+            default -> throw new IllegalArgumentException("Unknown agent.context_strategy: " + config.getContextStrategy());
+        };
+    }
+
     private RegnexeAgent buildAgent(SessionContext ctx, RexConfig config, Terminal terminal,
                                     CliRenderer renderer,
                                     RexDatabase db, Runnable pauseAction) {
@@ -1046,10 +1084,7 @@ public class CliMain implements CommandLineRunner {
                 .withMaxConsecutiveToolFailures(ac.getMaxConsecutiveToolFailures())
                 .withSessionBufferSize(ac.getSessionBufferSize())
                 .withSessionCompactPeriod(ac.getSessionCompactPeriod())
-                .withAgentContext(SlidingWindowContext.builder()
-                        .windowSize(ac.getContextWindowSize())
-                        .summarizer(summarizer == null ? null : new InteractiveChatModel(summarizer, liveTasks))
-                        .build())
+                .withAgentContext(buildExecutionContext(ac, summarizer))
                 .withTool(baseTools.toArray(Tool[]::new));
 
         // Optional per-role model overrides — same vendor as the main model unless

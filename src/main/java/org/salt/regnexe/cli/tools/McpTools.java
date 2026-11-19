@@ -78,7 +78,7 @@ public class McpTools {
                                     : result.getAllText();
                             return ToolOutputOverflow.capOrOffload(text, sanitizeLabel(desc.getName()));
                         } catch (Exception e) {
-                            return "Error calling MCP tool '" + capabilityId + "': " + e.getMessage();
+                            return "Error calling MCP tool '" + capabilityId + "': " + McpClient.describeFailure(e);
                         }
                     })
                     .build());

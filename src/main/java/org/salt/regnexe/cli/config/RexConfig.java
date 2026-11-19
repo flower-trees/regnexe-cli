@@ -128,6 +128,18 @@ public class RexConfig {
          */
         private int sessionCompactPeriod = 20;
         private int contextWindowSize = 8;
+        private String contextStrategy = "periodic";
+        private ContextCompactionConfig contextCompaction = new ContextCompactionConfig();
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ContextCompactionConfig {
+        private int triggerTokens = 8000;
+        private int targetTokens = 4000;
+        private int keepRecentSteps = 4;
+        private int summaryTokens = 1000;
+        private int minNewSteps = 4;
     }
 
     @Data

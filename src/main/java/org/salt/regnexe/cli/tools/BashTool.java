@@ -7,6 +7,7 @@ import org.salt.regnexe.cli.ui.ConfirmChoice;
 import org.salt.regnexe.cli.ui.CliRenderer;
 
 import java.io.PrintWriter;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.time.Duration;
@@ -21,7 +22,8 @@ public class BashTool {
     // ToolOutputOverflow.MAX_INLINE_CHARS, which is the much smaller threshold that actually
     // decides whether output goes inline or to a tmp file — see capOrOffload() below.
     private static final int MAX_CAPTURE_CHARS = 200_000;
-    private static final int TIMEOUT_SECONDS  = 30;
+    private static final int DEFAULT_TIMEOUT_SECONDS = 30;
+    private static final int MAX_TIMEOUT_SECONDS = 180;
 
     // Commands that start with these prefixes are treated as read-only (no confirmation needed).
     private static final List<String> READ_ONLY_PREFIXES = List.of(
@@ -133,15 +135,30 @@ public class BashTool {
                 .description(
                     "Execute a shell command in the workspace directory. " +
                     "stdout and stderr are captured together and returned. " +
-                    "The command runs with a " + TIMEOUT_SECONDS + "-second timeout. " +
+                    "Default timeout is " + DEFAULT_TIMEOUT_SECONDS + " seconds; optional timeout_seconds may be 1-"
+                    + MAX_TIMEOUT_SECONDS + " for longer commands such as uploads. " +
                     "Output beyond " + ToolOutputOverflow.MAX_INLINE_CHARS + " characters is saved to " +
                     "a tmp file (read_file/bash can read the rest) rather than lost. " +
                     "Destructive system commands are blocked.")
-                .params("command: String")
+                .params("command: String, timeout_seconds: Integer")
+                .parametersSchema(Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "command", Map.of("type", "string"),
+                                "timeout_seconds", Map.of("type", "integer", "minimum", 1,
+                                        "maximum", MAX_TIMEOUT_SECONDS, "default", DEFAULT_TIMEOUT_SECONDS)),
+                        "required", List.of("command")))
                 .func(raw -> {
                     Map<String, Object> args = toMap(raw);
                     String command = str(args, "command");
                     if (command.isBlank()) return "Error: command is required";
+
+                    int timeoutSeconds;
+                    try {
+                        timeoutSeconds = timeoutSeconds(args);
+                    } catch (IllegalArgumentException e) {
+                        return "Error: " + e.getMessage();
+                    }
 
                     // Safety check
                     String lower = command.toLowerCase();
@@ -183,9 +200,27 @@ public class BashTool {
                     }
 
                     return ShellCommandExecutor.execute(command, workspace.primaryRoot(),
-                            Duration.ofSeconds(TIMEOUT_SECONDS), MAX_CAPTURE_CHARS, cancellationRequested);
+                            Duration.ofSeconds(timeoutSeconds), MAX_CAPTURE_CHARS, cancellationRequested);
                 })
                 .build();
+    }
+
+    static int timeoutSeconds(Map<String, Object> args) {
+        if (!args.containsKey("timeout_seconds")) {
+            return DEFAULT_TIMEOUT_SECONDS;
+        }
+        Object value = args.get("timeout_seconds");
+        if (value instanceof Number number) {
+            try {
+                int seconds = new BigDecimal(number.toString()).intValueExact();
+                if (seconds >= 1 && seconds <= MAX_TIMEOUT_SECONDS) {
+                    return seconds;
+                }
+            } catch (ArithmeticException | NumberFormatException ignored) {
+                // Reject fractions, non-finite values and overflow rather than truncating.
+            }
+        }
+        throw new IllegalArgumentException("timeout_seconds must be an integer from 1 to " + MAX_TIMEOUT_SECONDS);
     }
 
     private static boolean isReadOnly(String command) {

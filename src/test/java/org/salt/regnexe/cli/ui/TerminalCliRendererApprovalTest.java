@@ -91,6 +91,28 @@ public class TerminalCliRendererApprovalTest {
         }
     }
 
+    @Test
+    public void missingOrPartialInputPausesInsteadOfDenyingOrGranting() throws Exception {
+        for (String input : new String[]{"", "yes", "always"}) {
+            try (Fixture fixture = new Fixture(input, CliTheme.MINIMAL)) {
+                assertEquals(ConfirmChoice.PAUSE, fixture.renderer.confirm("call", "mcp"));
+                assertTrue(fixture.output.toString().contains("input unavailable"));
+            }
+        }
+        for (String input : new String[]{"", "\033[B", "\033["}) {
+            try (Fixture fixture = new Fixture(input, CliTheme.CODEX)) {
+                assertEquals(ConfirmChoice.PAUSE, fixture.renderer.confirm("call", "mcp"));
+            }
+        }
+    }
+
+    @Test
+    public void explicitBlankAnswerIsStillNo() throws Exception {
+        try (Fixture fixture = new Fixture("\n", CliTheme.MINIMAL)) {
+            assertEquals(ConfirmChoice.NO, fixture.renderer.confirm("call", "mcp"));
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         private final StringWriter output = new StringWriter();
         private final NonBlockingReader input;
